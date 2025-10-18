@@ -1,0 +1,161 @@
+version: '3.8'
+
+services:
+  # n8n - Workflow Automation Engine
+  n8n:
+    image: n8nio/n8n:latest
+    container_name: seed-to-tree-n8n
+    restart: unless-stopped
+    ports:
+      - "5678:5678"
+    environment:
+      - N8N_BASIC_AUTH_ACTIVE=true
+      - N8N_BASIC_AUTH_USER=${N8N_BASIC_AUTH_USER}
+      - N8N_BASIC_AUTH_PASSWORD=${N8N_BASIC_AUTH_PASSWORD}
+      - N8N_HOST=${N8N_HOST:-localhost}
+      - N8N_PORT=5678
+      - N8N_PROTOCOL=${N8N_PROTOCOL:-http}
+      - NODE_ENV=production
+      - WEBHOOK_URL=${WEBHOOK_URL:-http://localhost:5678}
+      - GENERIC_TIMEZONE=${TIMEZONE:-Asia/Kolkata}
+      
+      # Database connection
+      - DB_TYPE=postgresdb
+      - DB_POSTGRESDB_HOST=postgres
+      - DB_POSTGRESDB_PORT=5432
+      - DB_POSTGRESDB_DATABASE=${POSTGRES_DB}
+      - DB_POSTGRESDB_USER=${POSTGRES_USER}
+      - DB_POSTGRESDB_PASSWORD=${POSTGRES_PASSWORD}
+      
+      # Redis for queue management
+      #- QUEUE_BULL_REDIS_HOST=redis
+      #- QUEUE_BULL_REDIS_PORT=6379
+      #- QUEUE_BULL_REDIS_PASSWORD=${REDIS_PASSWORD}
+      - EXECUTIONS_MODE=regular
+      
+      # Supabase credentials (for workflows)
+      - SUPABASE_URL=${SUPABASE_URL}
+      - SUPABASE_KEY=${SUPABASE_KEY}
+      
+      # Cal.com webhook secret
+      - CALCOM_WEBHOOK_SECRET=${CALCOM_WEBHOOK_SECRET}
+      
+      # Email configuration (optional)
+      - SMTP_HOST=${SMTP_HOST:-}
+      - SMTP_PORT=${SMTP_PORT:-587}
+      - SMTP_USER=${SMTP_USER:-}
+      - SMTP_PASSWORD=${SMTP_PASSWORD:-}
+      - SMTP_SENDER=${SMTP_SENDER:-noreply@krapheno.com}
+      
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - ./workflows:/workflows:ro
+    depends_on:
+      - postgres
+      - redis
+    networks:
+      - seed-to-tree-network
+    labels:
+      - "com.krapheno.service=n8n"
+      - "com.krapheno.sovereignty=true"
+
+  # PostgreSQL - Workflow State & Data
+  postgres:
+    image: postgres:15-alpine
+    container_name: seed-to-tree-postgres
+    restart: unless-stopped
+    environment:
+      - POSTGRES_USER=${POSTGRES_USER}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+      - POSTGRES_DB=${POSTGRES_DB}
+      - POSTGRES_NON_ROOT_USER=${POSTGRES_USER}
+      - POSTGRES_NON_ROOT_PASSWORD=${POSTGRES_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./init-scripts:/docker-entrypoint-initdb.d:ro
+    ports:
+      - "5432:5432"
+    networks:
+      - seed-to-tree-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    labels:
+      - "com.krapheno.service=postgres"
+      - "com.krapheno.data-tier=workflow-state"
+
+  # Redis - Queue Management & Caching
+  redis:
+    image: redis:7-alpine
+    container_name: seed-to-tree-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD}
+    networks:
+      - seed-to-tree-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "--raw", "incr", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    labels:
+      - "com.krapheno.service=redis"
+      - "com.krapheno.data-tier=cache"
+
+  # (Optional) n8n Worker - For scaling workflow execution
+  # Uncomment when needed for high-volume workloads
+  # n8n-worker:
+  #   image: n8nio/n8n:latest
+  #   container_name: seed-to-tree-n8n-worker
+  #   restart: unless-stopped
+  #   command: worker
+  #   environment:
+  #     - DB_TYPE=postgresdb
+  #     - DB_POSTGRESDB_HOST=postgres
+  #     - DB_POSTGRESDB_PORT=5432
+  #     - DB_POSTGRESDB_DATABASE=${POSTGRES_DB}
+  #     - DB_POSTGRESDB_USER=${POSTGRES_USER}
+  #     - DB_POSTGRESDB_PASSWORD=${POSTGRES_PASSWORD}
+  #     - QUEUE_BULL_REDIS_HOST=redis
+  #     - QUEUE_BULL_REDIS_PORT=6379
+  #     - EXECUTIONS_MODE=queue
+  #   depends_on:
+  #     - postgres
+  #     - redis
+  #   networks:
+  #     - seed-to-tree-network
+
+volumes:
+  n8n_data:
+    driver: local
+    labels:
+      - "com.krapheno.backup-policy=daily"
+  postgres_data:
+    driver: local
+    labels:
+      - "com.krapheno.backup-policy=hourly"
+      - "com.krapheno.critical=true"
+  redis_data:
+    driver: local
+    labels:
+      - "com.krapheno.backup-policy=daily"
+
+networks:
+  seed-to-tree-network:
+    driver: bridge
+    labels:
+      - "com.krapheno.network=orchestration"
+
+# Sovereignty Notes:
+# 1. All data volumes are persistent and can be backed up independently
+# 2. PostgreSQL data can be exported using pg_dump at any time
+# 3. n8n workflows are stored as JSON files in ./workflows (version controlled)
+# 4. No external services required - fully self-contained
+# 5. Can be migrated to any Docker-capable environment
+# 6. Health checks ensure automatic recovery
+# 7. All services use official images (no proprietary builds)

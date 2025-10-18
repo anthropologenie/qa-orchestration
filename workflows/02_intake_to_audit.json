@@ -1,0 +1,84 @@
+{
+  "name": "02 - Intake to Audit (Sovereign Execution)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "intake-submit",
+        "responseMode": "onReceived"
+      },
+      "name": "Webhook - Intake Form",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [250, 300],
+      "note": "Receives completed intake form\nIncludes campaign URLs and test preferences"
+    },
+    {
+      "parameters": {
+        "functionCode": "const formData = items[0].json.body;\n\nconst auditConfig = {\n  client_id: formData.client_id,\n  campaign_urls: formData.campaign_urls || [],\n  test_config: {\n    performance: formData.test_performance !== false,\n    accessibility: formData.test_accessibility !== false,\n    seo: formData.test_seo !== false,\n    mobile: formData.test_mobile !== false,\n    forms: formData.test_forms !== false,\n    links: formData.test_links !== false\n  },\n  agq_preferences: formData.agq_values || {},\n  priority: formData.urgency || 'standard',\n  created_at: new Date().toISOString()\n};\n\nreturn [{ json: auditConfig }];"
+      },
+      "name": "Parse Intake Data",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [450, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.SACRED_QA_STUDIO_URL}}/api/audit",
+        "authentication": "genericCredentialType",
+        "jsonParameters": true,
+        "options": {},
+        "bodyParametersJson": "={{JSON.stringify($json)}}"
+      },
+      "name": "Trigger Audit (Sacred QA Studio)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 1,
+      "position": [650, 300],
+      "note": "Calls sacred-qa-studio API\nExecutes Playwright tests\nCalculates AGQ scores"
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "table": "clients",
+        "filterType": "manual",
+        "filterJson": "{\"client_id\": \"{{$json.client_id}}\"}",
+        "data": "{\"status\": \"audit_in_progress\", \"audit_started_at\": \"{{new Date().toISOString()}}\"}"
+      },
+      "name": "Update Client Status",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [850, 300]
+    },
+    {
+      "parameters": {
+        "functionCode": "const activityLog = {\n  client_id: items[0].json.client_id,\n  action: 'audit_initiated',\n  timestamp: new Date().toISOString(),\n  details: {\n    audit_id: items[0].json.audit_id,\n    test_count: items[0].json.tests_scheduled || 15,\n    estimated_completion: new Date(Date.now() + 2*60*60*1000).toISOString()\n  },\n  sovereignty_compliant: true\n};\n\nreturn [{ json: activityLog }];"
+      },
+      "name": "Log Audit Start",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [1050, 300]
+    },
+    {
+      "parameters": {
+        "operation": "insert",
+        "table": "activity_logs",
+        "data": "={{$json}}"
+      },
+      "name": "Save Activity Log",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [1250, 300]
+    }
+  ],
+  "connections": {
+    "Webhook - Intake Form": {"main": [[{"node": "Parse Intake Data", "type": "main", "index": 0}]]},
+    "Parse Intake Data": {"main": [[{"node": "Trigger Audit (Sacred QA Studio)", "type": "main", "index": 0}]]},
+    "Trigger Audit (Sacred QA Studio)": {"main": [[{"node": "Update Client Status", "type": "main", "index": 0}]]},
+    "Update Client Status": {"main": [[{"node": "Log Audit Start", "type": "main", "index": 0}]]},
+    "Log Audit Start": {"main": [[{"node": "Save Activity Log", "type": "main", "index": 0}]]}
+  },
+  "settings": {"executionOrder": "v1"},
+  "tags": [{"id": "1", "name": "sovereignty"}, {"id": "3", "name": "audit-execution"}],
+  "notes": "Intake → Audit workflow\n\nTriggers sacred-qa-studio API\nAll test execution logged\nClient notified of progress"
+}

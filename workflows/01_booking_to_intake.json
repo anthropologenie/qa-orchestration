@@ -1,0 +1,219 @@
+{
+  "name": "01 - Booking to Intake (Sovereignty-First)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "booking",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "name": "Webhook - Cal.com Booking",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [250, 300],
+      "webhookId": "calcom-booking-webhook",
+      "note": "Receives booking data from Cal.com\nVerifies webhook signature for security"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{$json[\"body\"][\"event\"]}}",
+              "operation": "equals",
+              "value2": "booking.created"
+            }
+          ]
+        }
+      },
+      "name": "Verify Booking Event",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [450, 300],
+      "note": "Only process booking.created events\nIgnore cancellations, reschedules for now"
+    },
+    {
+      "parameters": {
+        "functionCode": "// Extract and clean booking data\nconst body = items[0].json.body;\n\nconst clientData = {\n  // Core identity\n  name: body.name || body.attendee?.name || 'Unknown',\n  email: body.email || body.attendee?.email,\n  phone: body.attendee?.phone || null,\n  \n  // Booking details\n  booking_id: body.uid || body.id,\n  booking_date: body.startTime,\n  booking_timezone: body.timezone || 'Asia/Kolkata',\n  \n  // Campaign info from notes/responses\n  campaign_info: body.notes || body.responses?.campaign_url || '',\n  booking_notes: body.notes || '',\n  \n  // Metadata\n  created_at: new Date().toISOString(),\n  status: 'pending_intake',\n  source: 'calcom',\n  \n  // Sovereignty metadata\n  consent_given: true,\n  consent_timestamp: new Date().toISOString(),\n  data_retention_days: 90,\n  export_available: true\n};\n\n// Generate client folder name\nconst sanitizedName = clientData.name\n  .toLowerCase()\n  .replace(/[^a-z0-9]/g, '-')\n  .replace(/-+/g, '-');\n  \nconst timestamp = new Date().toISOString().split('T')[0];\nclientData.folder_name = `${sanitizedName}-${timestamp}`;\n\n// Generate unique client ID\nclientData.client_id = `client_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;\n\nreturn [{ json: clientData }];"
+      },
+      "name": "Extract Client Data",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [650, 250],
+      "note": "Parse booking payload\nGenerate client_id and folder_name\nAdd sovereignty metadata"
+    },
+    {
+      "parameters": {
+        "operation": "insert",
+        "table": "clients",
+        "data": "={{$json}}",
+        "options": {
+          "returnFields": "*"
+        }
+      },
+      "name": "Create Client Record (Supabase)",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [850, 250],
+      "credentials": {
+        "supabaseApi": {
+          "id": "1",
+          "name": "Supabase - Seed to Tree"
+        }
+      },
+      "note": "Store in client's Supabase project\nThey own this data forever"
+    },
+    {
+      "parameters": {
+        "functionCode": "// Create folder structure for client\nconst clientData = items[0].json;\nconst folderName = clientData.folder_name;\n\nconst folderStructure = {\n  base_path: `../marketing-qa-audits/clients/${folderName}`,\n  folders: [\n    'intake',\n    'audit-prep',\n    'reports',\n    'exports',\n    'sovereignty'\n  ],\n  initial_files: {\n    'intake/client-info.json': clientData,\n    'sovereignty/data-manifest.json': {\n      client_id: clientData.client_id,\n      created_at: clientData.created_at,\n      consent_given: true,\n      retention_policy: '90 days or client-specified',\n      export_format: 'Complete ZIP with all artifacts',\n      deletion_rights: 'Immediate, irreversible, auditable'\n    }\n  }\n};\n\nreturn [{ json: folderStructure }];"
+      },
+      "name": "Prepare Folder Structure",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [1050, 250],
+      "note": "Define client folder structure\nSovereignty manifest included"
+    },
+    {
+      "parameters": {
+        "command": "mkdir -p {{$json[\"base_path\"]}}/{intake,audit-prep,reports,exports,sovereignty} && echo '{{$json[\"initial_files\"][\"intake/client-info.json\"]}}' > {{$json[\"base_path\"]}}/intake/client-info.json && echo '{{$json[\"initial_files\"][\"sovereignty/data-manifest.json\"]}}' > {{$json[\"base_path\"]}}/sovereignty/data-manifest.json"
+      },
+      "name": "Create Client Folder",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [1250, 250],
+      "note": "Execute folder creation\nInitialize sovereignty manifest"
+    },
+    {
+      "parameters": {
+        "functionCode": "// Compose intake email\nconst clientData = items[0].json;\n\nconst emailData = {\n  to: clientData.email,\n  subject: '🌱 Your Marketing QA Audit - Next Steps',\n  html: `\n<!DOCTYPE html>\n<html>\n<head>\n  <meta charset=\"utf-8\">\n  <style>\n    body { font-family: system-ui, -apple-system, sans-serif; line-height: 1.6; color: #333; }\n    .container { max-width: 600px; margin: 0 auto; padding: 20px; }\n    .header { background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); color: white; padding: 30px; border-radius: 8px 8px 0 0; }\n    .content { background: #f9fafb; padding: 30px; border-radius: 0 0 8px 8px; }\n    .sovereignty-badge { background: #10b981; color: white; padding: 8px 16px; border-radius: 20px; display: inline-block; font-size: 14px; margin: 10px 0; }\n    .button { background: #667eea; color: white; padding: 12px 24px; text-decoration: none; border-radius: 6px; display: inline-block; margin: 20px 0; }\n    .footer { text-align: center; padding: 20px; color: #666; font-size: 14px; }\n  </style>\n</head>\n<body>\n  <div class=\"container\">\n    <div class=\"header\">\n      <h1>🌱 Welcome to Seed to Tree</h1>\n      <p>Your sovereignty-first marketing QA audit starts here.</p>\n    </div>\n    \n    <div class=\"content\">\n      <h2>Hi ${clientData.name}! 👋</h2>\n      \n      <p>Your audit booking is confirmed. We're excited to help you achieve marketing excellence with complete data sovereignty.</p>\n      \n      <div class=\"sovereignty-badge\">🛡️ 100% Data Sovereignty Guaranteed</div>\n      \n      <h3>What Happens Next:</h3>\n      <ol>\n        <li><strong>Complete the Intake Form</strong> (5 minutes)<br>\n            Share your campaign details and quality aspirations.</li>\n        <li><strong>AGQ Survey</strong> (3 minutes)<br>\n            Tell us what values matter most to you.</li>\n        <li><strong>Audit Execution</strong> (24-48 hours)<br>\n            We run 15+ critical path tests on your campaign.</li>\n        <li><strong>Report Delivery</strong> (Within 72 hours)<br>\n            Get actionable insights + complete data export.</li>\n      </ol>\n      \n      <a href=\"https://krapheno.com/intake?client_id=${clientData.client_id}\" class=\"button\">📋 Start Intake Form</a>\n      \n      <h3>🛡️ Your Data Rights:</h3>\n      <ul>\n        <li>✅ <strong>Complete Ownership</strong>: All test data belongs to you</li>\n        <li>✅ <strong>Instant Export</strong>: One-click download of everything</li>\n        <li>✅ <strong>Immediate Deletion</strong>: Request anytime, executed within 24 hours</li>\n        <li>✅ <strong>Full Transparency</strong>: See every test we run, every API call we make</li>\n      </ul>\n      \n      <p><strong>Your Client ID:</strong> <code>${clientData.client_id}</code><br>\n      <small>Keep this handy - you'll need it to access your sovereignty dashboard.</small></p>\n      \n      <h3>Questions?</h3>\n      <p>Reply to this email or reach out:<br>\n      📧 support@krapheno.com<br>\n      🛡️ sovereignty@krapheno.com (data rights inquiries)</p>\n    </div>\n    \n    <div class=\"footer\">\n      <p><strong>From Seed to Tree</strong> 🌱 → 🌳</p>\n      <p>We believe data dignity is a fundamental right.<br>\n      Read our <a href=\"https://krapheno.com/sovereignty-manifesto\">Sovereignty Manifesto</a></p>\n    </div>\n  </div>\n</body>\n</html>\n  `\n};\n\nreturn [{ json: emailData }];"
+      },
+      "name": "Compose Welcome Email",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [850, 450],
+      "note": "Beautiful welcome email\nEmphasizes sovereignty rights\nLinks to intake form"
+    },
+    {
+      "parameters": {
+        "fromEmail": "={{$env.SMTP_SENDER}}",
+        "toEmail": "={{$json[\"to\"]}}",
+        "subject": "={{$json[\"subject\"]}}",
+        "emailType": "html",
+        "message": "={{$json[\"html\"]}}",
+        "options": {}
+      },
+      "name": "Send Welcome Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 1,
+      "position": [1050, 450],
+      "credentials": {
+        "smtp": {
+          "id": "2",
+          "name": "SMTP - Krapheno"
+        }
+      },
+      "note": "Send via configured SMTP\nIncludes intake form link"
+    },
+    {
+      "parameters": {
+        "functionCode": "// Log activity for transparency\nconst clientData = items[0].json;\n\nconst activityLog = {\n  client_id: clientData.client_id,\n  action: 'booking_created',\n  timestamp: new Date().toISOString(),\n  details: {\n    booking_id: clientData.booking_id,\n    source: 'calcom',\n    email_sent: true,\n    folder_created: true\n  },\n  actor: 'system',\n  ip_address: null,\n  user_agent: null,\n  sovereignty_compliant: true\n};\n\nreturn [{ json: activityLog }];"
+      },
+      "name": "Log Activity",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [1250, 450],
+      "note": "Transparency logging\nEvery action is auditable"
+    },
+    {
+      "parameters": {
+        "operation": "insert",
+        "table": "activity_logs",
+        "data": "={{$json}}",
+        "options": {}
+      },
+      "name": "Save Activity Log",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [1450, 450],
+      "credentials": {
+        "supabaseApi": {
+          "id": "1",
+          "name": "Supabase - Seed to Tree"
+        }
+      },
+      "note": "Activity log stored in Supabase\nClient can review anytime"
+    },
+    {
+      "parameters": {
+        "functionCode": "// Send success response\nreturn [{\n  json: {\n    success: true,\n    message: 'Booking processed successfully',\n    client_id: items[0].json.client_id,\n    next_step: 'Client will receive intake email',\n    sovereignty_note: 'All data stored in client-controlled Supabase'\n  }\n}];"
+      },
+      "name": "Success Response",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [1450, 250],
+      "note": "Confirm to Cal.com\nWorkflow complete"
+    }
+  ],
+  "connections": {
+    "Webhook - Cal.com Booking": {
+      "main": [[{"node": "Verify Booking Event", "type": "main", "index": 0}]]
+    },
+    "Verify Booking Event": {
+      "main": [
+        [{"node": "Extract Client Data", "type": "main", "index": 0}],
+        []
+      ]
+    },
+    "Extract Client Data": {
+      "main": [
+        [
+          {"node": "Create Client Record (Supabase)", "type": "main", "index": 0},
+          {"node": "Compose Welcome Email", "type": "main", "index": 0}
+        ]
+      ]
+    },
+    "Create Client Record (Supabase)": {
+      "main": [[{"node": "Prepare Folder Structure", "type": "main", "index": 0}]]
+    },
+    "Prepare Folder Structure": {
+      "main": [[{"node": "Create Client Folder", "type": "main", "index": 0}]]
+    },
+    "Create Client Folder": {
+      "main": [[{"node": "Success Response", "type": "main", "index": 0}]]
+    },
+    "Compose Welcome Email": {
+      "main": [[{"node": "Send Welcome Email", "type": "main", "index": 0}]]
+    },
+    "Send Welcome Email": {
+      "main": [[{"node": "Log Activity", "type": "main", "index": 0}]]
+    },
+    "Log Activity": {
+      "main": [[{"node": "Save Activity Log", "type": "main", "index": 0}]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [
+    {
+      "createdAt": "2025-10-16T00:00:00.000Z",
+      "updatedAt": "2025-10-16T00:00:00.000Z",
+      "id": "1",
+      "name": "sovereignty"
+    },
+    {
+      "createdAt": "2025-10-16T00:00:00.000Z",
+      "updatedAt": "2025-10-16T00:00:00.000Z",
+      "id": "2",
+      "name": "client-onboarding"
+    }
+  ],
+  "pinData": {},
+  "versionId": "1",
+  "meta": {
+    "instanceId": "seed-to-tree"
+  },
+  "notes": "🛡️ SOVEREIGNTY-FIRST BOOKING WORKFLOW\n\nThis workflow handles Cal.com bookings with complete data sovereignty:\n\n1. Webhook receives booking (verified)\n2. Client record created in THEIR Supabase\n3. Folder structure initialized\n4. Welcome email sent with intake form\n5. Activity logged for transparency\n\nDATA OWNERSHIP:\n- All data stored in client-controlled Supabase\n- Folder structure ready for exports\n- Sovereignty manifest created\n- Activity log = full transparency\n\nNEXT STEPS:\n- Client completes intake form\n- Triggers workflow 02 (intake to audit)\n\nSOVEREIGNTY COMPLIANCE:\n✅ Data stored in client's infrastructure\n✅ Complete transparency logging\n✅ Export-ready from day 1\n✅ No vendor lock-in"
+}

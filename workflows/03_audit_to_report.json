@@ -1,0 +1,124 @@
+{
+  "name": "03 - Audit to Report (Sovereign Delivery)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "audit-complete",
+        "responseMode": "onReceived"
+      },
+      "name": "Webhook - Audit Complete",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [250, 300],
+      "note": "Triggered by sacred-qa-studio\nWhen all tests complete"
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{$env.SACRED_QA_STUDIO_URL}}/api/audit/{{$json.body.audit_id}}"
+      },
+      "name": "Fetch Full Results",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 1,
+      "position": [450, 300]
+    },
+    {
+      "parameters": {
+        "command": "cd ../marketing-qa-audits && python scripts/generate-report.py '{{$json.client_id}}' '{{JSON.stringify($json.results)}}'"
+      },
+      "name": "Generate Report",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [650, 300],
+      "note": "Calls report generation script\nCreates PDF + sovereignty package"
+    },
+    {
+      "parameters": {
+        "functionCode": "const results = items[0].json;\nconst exportPackage = {\n  client_id: results.client_id,\n  audit_id: results.audit_id,\n  agq_score: results.agq_score,\n  export_contents: {\n    reports: ['executive-summary.pdf', 'detailed-findings.pdf', 'agq-scorecard.pdf'],\n    raw_data: ['audit-results.json', 'test-logs.csv'],\n    test_scripts: ['playwright-tests.zip'],\n    media: ['screenshots.zip'],\n    sovereignty: ['data-manifest.json', 'export-certificate.json']\n  },\n  export_path: `../marketing-qa-audits/clients/${results.folder_name}/exports/`,\n  created_at: new Date().toISOString()\n};\n\nreturn [{ json: exportPackage }];"
+      },
+      "name": "Prepare Export Package",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [850, 300]
+    },
+    {
+      "parameters": {
+        "command": "cd {{$json.export_path}} && zip -r complete-audit-export.zip ."
+      },
+      "name": "Create Export ZIP",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [1050, 300],
+      "note": "Complete sovereignty package\nOne-click download ready"
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "table": "clients",
+        "filterType": "manual",
+        "filterJson": "{\"client_id\": \"{{$json.client_id}}\"}",
+        "data": "{\"status\": \"completed\", \"audit_completed_at\": \"{{new Date().toISOString()}}\", \"agq_score\": {{$json.agq_score}}}"
+      },
+      "name": "Update Client Status",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [1250, 300]
+    },
+    {
+      "parameters": {
+        "functionCode": "const data = items[0].json;\n\nconst emailData = {\n  to: data.client_email,\n  subject: '✅ Your Marketing QA Audit is Complete!',\n  html: `\n<h1>Your Audit Results Are Ready 🎉</h1>\n<p><strong>AGQ Score:</strong> ${data.agq_score}/5.0</p>\n<p><a href=\"https://krapheno.com/sovereignty/dashboard?client_id=${data.client_id}\">View Your Dashboard</a></p>\n<h3>What's Included:</h3>\n<ul>\n  <li>Executive summary PDF</li>\n  <li>Detailed findings with screenshots</li>\n  <li>AGQ scorecard (values alignment)</li>\n  <li>Complete export package (all test data)</li>\n  <li>Playwright test scripts (run them yourself!)</li>\n</ul>\n<p><strong>Your data, your terms.</strong> Export everything with one click.</p>\n  `\n};\n\nreturn [{ json: emailData }];"
+      },
+      "name": "Compose Delivery Email",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [850, 500]
+    },
+    {
+      "parameters": {
+        "fromEmail": "={{$env.SMTP_SENDER}}",
+        "toEmail": "={{$json.to}}",
+        "subject": "={{$json.subject}}",
+        "emailType": "html",
+        "message": "={{$json.html}}"
+      },
+      "name": "Send Completion Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 1,
+      "position": [1050, 500]
+    },
+    {
+      "parameters": {
+        "functionCode": "const activityLog = {\n  client_id: items[0].json.client_id,\n  action: 'audit_completed',\n  timestamp: new Date().toISOString(),\n  details: {\n    audit_id: items[0].json.audit_id,\n    agq_score: items[0].json.agq_score,\n    report_delivered: true,\n    export_ready: true\n  },\n  sovereignty_compliant: true\n};\n\nreturn [{ json: activityLog }];"
+      },
+      "name": "Log Completion",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [1250, 500]
+    },
+    {
+      "parameters": {
+        "operation": "insert",
+        "table": "activity_logs",
+        "data": "={{$json}}"
+      },
+      "name": "Save Activity Log",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [1450, 500]
+    }
+  ],
+  "connections": {
+    "Webhook - Audit Complete": {"main": [[{"node": "Fetch Full Results", "type": "main", "index": 0}]]},
+    "Fetch Full Results": {"main": [[{"node": "Generate Report", "type": "main", "index": 0}, {"node": "Compose Delivery Email", "type": "main", "index": 0}]]},
+    "Generate Report": {"main": [[{"node": "Prepare Export Package", "type": "main", "index": 0}]]},
+    "Prepare Export Package": {"main": [[{"node": "Create Export ZIP", "type": "main", "index": 0}]]},
+    "Create Export ZIP": {"main": [[{"node": "Update Client Status", "type": "main", "index": 0}]]},
+    "Compose Delivery Email": {"main": [[{"node": "Send Completion Email", "type": "main", "index": 0}]]},
+    "Send Completion Email": {"main": [[{"node": "Log Completion", "type": "main", "index": 0}]]},
+    "Log Completion": {"main": [[{"node": "Save Activity Log", "type": "main", "index": 0}]]}
+  },
+  "settings": {"executionOrder": "v1"},
+  "tags": [{"id": "1", "name": "sovereignty"}, {"id": "4", "name": "report-delivery"}],
+  "notes": "Audit → Report → Export workflow\n\nGenerates beautiful reports\nCreates complete export package\nNotifies client with dashboard link\n\nSOVEREIGNTY GUARANTEED:\n✅ All test data exported\n✅ Playwright scripts included\n✅ One-click download\n✅ No vendor lock-in"
+}
