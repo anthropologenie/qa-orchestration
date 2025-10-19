@@ -1,84 +1,275 @@
 {
-  "name": "02 - Intake to Audit (Sovereign Execution)",
+  "name": "02_Intake_to_Audit",
   "nodes": [
     {
       "parameters": {
         "httpMethod": "POST",
         "path": "intake-submit",
-        "responseMode": "onReceived"
+        "responseMode": "responseNode",
+        "options": {}
       },
-      "name": "Webhook - Intake Form",
+      "id": "webhook-intake",
+      "name": "Webhook: Intake Submit",
       "type": "n8n-nodes-base.webhook",
       "typeVersion": 1,
-      "position": [250, 300],
-      "note": "Receives completed intake form\nIncludes campaign URLs and test preferences"
+      "position": [250, 300]
     },
     {
       "parameters": {
-        "functionCode": "const formData = items[0].json.body;\n\nconst auditConfig = {\n  client_id: formData.client_id,\n  campaign_urls: formData.campaign_urls || [],\n  test_config: {\n    performance: formData.test_performance !== false,\n    accessibility: formData.test_accessibility !== false,\n    seo: formData.test_seo !== false,\n    mobile: formData.test_mobile !== false,\n    forms: formData.test_forms !== false,\n    links: formData.test_links !== false\n  },\n  agq_preferences: formData.agq_values || {},\n  priority: formData.urgency || 'standard',\n  created_at: new Date().toISOString()\n};\n\nreturn [{ json: auditConfig }];"
+        "jsCode": "// Extract and validate intake data\nconst body = $input.item.json.body;\n\nconst clientSlug = body.client_slug;\nconst campaignUrl = body.campaign_url;\nconst valuesAnswers = body.values || {};\n\n// Build audit config\nconst auditConfig = {\n  client_slug: clientSlug,\n  campaign_url: campaignUrl,\n  tests_to_run: body.tests || ['forms', 'ga4', 'ads', 'perf', 'a11y'],\n  client_values: {\n    accessibility_commitment: valuesAnswers.accessibility === 'yes',\n    privacy_conscious: valuesAnswers.privacy === 'yes',\n    performance_matters: valuesAnswers.performance === 'yes',\n    mobile_first: valuesAnswers.mobile_first === 'yes',\n    values_statement: valuesAnswers.statement || ''\n  },\n  metadata: {\n    submitted_at: new Date().toISOString(),\n    contact_email: body.email\n  }\n};\n\nreturn { json: auditConfig };"
       },
-      "name": "Parse Intake Data",
-      "type": "n8n-nodes-base.function",
-      "typeVersion": 1,
+      "id": "extract-config",
+      "name": "Extract Audit Config",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
       "position": [450, 300]
     },
     {
       "parameters": {
-        "method": "POST",
-        "url": "={{$env.SACRED_QA_STUDIO_URL}}/api/audit",
-        "authentication": "genericCredentialType",
-        "jsonParameters": true,
-        "options": {},
-        "bodyParametersJson": "={{JSON.stringify($json)}}"
+        "operation": "executeQuery",
+        "query": "UPDATE clients SET \n  status = 'intake_received',\n  intake_config = $1::jsonb,\n  updated_at = NOW()\nWHERE client_slug = $2\nRETURNING *;",
+        "options": {
+          "queryParameters": "={{ [$json.metadata.contact_email, $json.client_slug] }}"
+        }
       },
-      "name": "Trigger Audit (Sacred QA Studio)",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 1,
+      "id": "update-status",
+      "name": "Update Client Status",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
       "position": [650, 300],
-      "note": "Calls sacred-qa-studio API\nExecutes Playwright tests\nCalculates AGQ scores"
+      "credentials": {
+        "postgres": {
+          "id": "1",
+          "name": "PostgreSQL account"
+        }
+      }
     },
     {
       "parameters": {
-        "operation": "update",
-        "table": "clients",
-        "filterType": "manual",
-        "filterJson": "{\"client_id\": \"{{$json.client_id}}\"}",
-        "data": "{\"status\": \"audit_in_progress\", \"audit_started_at\": \"{{new Date().toISOString()}}\"}"
+        "method": "POST",
+        "url": "http://sacred-qa-studio:8000/api/v1/audit/run",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "client_slug",
+              "value": "={{ $json.client_slug }}"
+            },
+            {
+              "name": "campaign_url",
+              "value": "={{ $json.campaign_url }}"
+            },
+            {
+              "name": "tests",
+              "value": "={{ $json.tests_to_run }}"
+            },
+            {
+              "name": "client_values",
+              "value": "={{ $json.client_values }}"
+            }
+          ]
+        },
+        "options": {}
       },
-      "name": "Update Client Status",
-      "type": "n8n-nodes-base.supabase",
-      "typeVersion": 1,
+      "id": "trigger-audit",
+      "name": "POST /audit/run",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
       "position": [850, 300]
     },
     {
       "parameters": {
-        "functionCode": "const activityLog = {\n  client_id: items[0].json.client_id,\n  action: 'audit_initiated',\n  timestamp: new Date().toISOString(),\n  details: {\n    audit_id: items[0].json.audit_id,\n    test_count: items[0].json.tests_scheduled || 15,\n    estimated_completion: new Date(Date.now() + 2*60*60*1000).toISOString()\n  },\n  sovereignty_compliant: true\n};\n\nreturn [{ json: activityLog }];"
+        "jsCode": "// Extract job_id from API response\nconst response = $input.item.json;\n\nreturn {\n  json: {\n    job_id: response.job_id,\n    client_slug: response.client_slug,\n    status: 'running',\n    started_at: new Date().toISOString()\n  }\n};"
       },
-      "name": "Log Audit Start",
-      "type": "n8n-nodes-base.function",
-      "typeVersion": 1,
+      "id": "extract-job-id",
+      "name": "Extract Job ID",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
       "position": [1050, 300]
     },
     {
       "parameters": {
-        "operation": "insert",
-        "table": "activity_logs",
-        "data": "={{$json}}"
+        "operation": "executeQuery",
+        "query": "INSERT INTO audit_jobs (client_slug, job_id, status, started_at)\nVALUES ($1, $2, $3, $4)\nRETURNING *;",
+        "options": {
+          "queryParameters": "={{ [$json.client_slug, $json.job_id, $json.status, $json.started_at] }}"
+        }
       },
-      "name": "Save Activity Log",
-      "type": "n8n-nodes-base.supabase",
+      "id": "store-job",
+      "name": "Store Job Record",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [1250, 300],
+      "credentials": {
+        "postgres": {
+          "id": "1",
+          "name": "PostgreSQL account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "unit": "seconds",
+        "amount": 30
+      },
+      "id": "wait-30s",
+      "name": "Wait 30s",
+      "type": "n8n-nodes-base.wait",
       "typeVersion": 1,
-      "position": [1250, 300]
+      "position": [1450, 300],
+      "webhookId": "poll-status"
+    },
+    {
+      "parameters": {
+        "url": "=http://sacred-qa-studio:8000/api/v1/audit/status/{{ $json.job_id }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {}
+      },
+      "id": "poll-status",
+      "name": "GET /audit/status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1650, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{ $json.status }}",
+              "operation": "equals",
+              "value2": "completed"
+            }
+          ]
+        }
+      },
+      "id": "check-complete",
+      "name": "Check if Complete",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [1850, 300]
+    },
+    {
+      "parameters": {
+        "url": "=http://sacred-qa-studio:8000/api/v1/audit/results/{{ $json.job_id }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {}
+      },
+      "id": "fetch-results",
+      "name": "GET /audit/results",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [2050, 200]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE clients SET\n  status = 'audit_complete',\n  audit_results = $1::jsonb,\n  updated_at = NOW()\nWHERE client_slug = $2\nRETURNING *;",
+        "options": {
+          "queryParameters": "={{ [$json.results, $json.client_slug] }}"
+        }
+      },
+      "id": "store-results",
+      "name": "Store Results",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [2250, 200],
+      "credentials": {
+        "postgres": {
+          "id": "1",
+          "name": "PostgreSQL account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://localhost:5678/webhook/expert-review",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "client_slug",
+              "value": "={{ $json.client_slug }}"
+            },
+            {
+              "name": "agq_score",
+              "value": "={{ $json.agq_score.overall_score }}"
+            },
+            {
+              "name": "findings_count",
+              "value": "={{ $json.findings.length }}"
+            }
+          ]
+        }
+      },
+      "id": "trigger-review",
+      "name": "Trigger Review Queue",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [2450, 200]
+    },
+    {
+      "parameters": {
+        "content": "## ⏸️ Paused for Expert Review\n\nAudit complete. Waiting for QA expert approval before delivering report.",
+        "height": 80,
+        "width": 240
+      },
+      "id": "note-pause",
+      "name": "Sticky Note: Paused",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [2600, 100]
     }
   ],
   "connections": {
-    "Webhook - Intake Form": {"main": [[{"node": "Parse Intake Data", "type": "main", "index": 0}]]},
-    "Parse Intake Data": {"main": [[{"node": "Trigger Audit (Sacred QA Studio)", "type": "main", "index": 0}]]},
-    "Trigger Audit (Sacred QA Studio)": {"main": [[{"node": "Update Client Status", "type": "main", "index": 0}]]},
-    "Update Client Status": {"main": [[{"node": "Log Audit Start", "type": "main", "index": 0}]]},
-    "Log Audit Start": {"main": [[{"node": "Save Activity Log", "type": "main", "index": 0}]]}
+    "webhook-intake": {
+      "main": [[{ "node": "extract-config", "type": "main", "index": 0 }]]
+    },
+    "extract-config": {
+      "main": [[{ "node": "update-status", "type": "main", "index": 0 }]]
+    },
+    "update-status": {
+      "main": [[{ "node": "trigger-audit", "type": "main", "index": 0 }]]
+    },
+    "trigger-audit": {
+      "main": [[{ "node": "extract-job-id", "type": "main", "index": 0 }]]
+    },
+    "extract-job-id": {
+      "main": [[{ "node": "store-job", "type": "main", "index": 0 }]]
+    },
+    "store-job": {
+      "main": [[{ "node": "wait-30s", "type": "main", "index": 0 }]]
+    },
+    "wait-30s": {
+      "main": [[{ "node": "poll-status", "type": "main", "index": 0 }]]
+    },
+    "poll-status": {
+      "main": [[{ "node": "check-complete", "type": "main", "index": 0 }]]
+    },
+    "check-complete": {
+      "main": [
+        [{ "node": "fetch-results", "type": "main", "index": 0 }],
+        [{ "node": "wait-30s", "type": "main", "index": 0 }]
+      ]
+    },
+    "fetch-results": {
+      "main": [[{ "node": "store-results", "type": "main", "index": 0 }]]
+    },
+    "store-results": {
+      "main": [[{ "node": "trigger-review", "type": "main", "index": 0 }]]
+    }
   },
-  "settings": {"executionOrder": "v1"},
-  "tags": [{"id": "1", "name": "sovereignty"}, {"id": "3", "name": "audit-execution"}],
-  "notes": "Intake → Audit workflow\n\nTriggers sacred-qa-studio API\nAll test execution logged\nClient notified of progress"
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [],
+  "triggerCount": 1,
+  "updatedAt": "2025-10-18T12:00:00.000Z",
+  "versionId": "1"
 }

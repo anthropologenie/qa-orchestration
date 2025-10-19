@@ -1,0 +1,187 @@
+{
+  "name": "03_Review_to_Deliver",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "expert-approval",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-approval",
+      "name": "Webhook: Expert Approval",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [250, 300]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT * FROM clients WHERE client_slug = $1;",
+        "options": {
+          "queryParameters": "={{ [$json.body.client_slug] }}"
+        }
+      },
+      "id": "fetch-client",
+      "name": "Fetch Client Data",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [450, 300],
+      "credentials": {
+        "postgres": {
+          "id": "1",
+          "name": "PostgreSQL account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "command": "=cd /home/claude/marketing-qa-audits && node scripts/generate_report.mjs --client {{ $json.client_slug }} --data /tmp/{{ $json.client_slug }}_results.json --output ./deliverables/{{ $json.client_slug }}/report.pdf"
+      },
+      "id": "generate-pdf",
+      "name": "Generate PDF Report",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [650, 300]
+    },
+    {
+      "parameters": {
+        "command": "=cd /home/claude/marketing-qa-audits/deliverables/{{ $json.client_slug }} && zip -r evidence.zip evidence/ report.pdf"
+      },
+      "id": "create-zip",
+      "name": "Create Evidence ZIP",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [850, 300]
+    },
+    {
+      "parameters": {
+        "operation": "upload",
+        "bucketName": "krapheno-deliverables",
+        "fileName": "={{ $json.client_slug }}/evidence.zip",
+        "binaryData": true,
+        "options": {
+          "acl": "private"
+        }
+      },
+      "id": "upload-s3",
+      "name": "Upload to S3",
+      "type": "n8n-nodes-base.awsS3",
+      "typeVersion": 1,
+      "position": [1050, 300],
+      "credentials": {
+        "aws": {
+          "id": "2",
+          "name": "AWS account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "=https://your-api.com/generate-signed-url",
+        "method": "POST",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "key",
+              "value": "={{ $json.client_slug }}/evidence.zip"
+            },
+            {
+              "name": "expires_in",
+              "value": "604800"
+            }
+          ]
+        }
+      },
+      "id": "signed-url",
+      "name": "Generate Signed URL",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1250, 300]
+    },
+    {
+      "parameters": {
+        "fromEmail": "reports@krapheno.com",
+        "toEmail": "={{ $json.client_email }}",
+        "subject": "Your Sovereign QA Audit Report is Ready",
+        "emailFormat": "html",
+        "html": "=<h2>Hi {{ $json.client_name }},</h2>\n\n<p>Your marketing QA audit is complete! Here's what we found:</p>\n\n<div style=\"background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); color: white; padding: 30px; border-radius: 12px; text-align: center; margin: 30px 0;\">\n  <h3 style=\"margin: 0;\">AGQ Score</h3>\n  <div style=\"font-size: 72px; font-weight: bold; margin: 20px 0;\">{{ $json.agq_score.overall_score }}/5.0</div>\n  <div style=\"font-size: 14px;\">Technical: {{ $json.agq_score.technical_score }} | Values: {{ $json.agq_score.values_score }}</div>\n</div>\n\n<h3>Download Your Evidence Package</h3>\n<p>Everything we found belongs to you:</p>\n<ul>\n  <li>✅ Complete PDF report</li>\n  <li>✅ All screenshots ({{ $json.evidence_count }} files)</li>\n  <li>✅ Playwright test scripts</li>\n  <li>✅ Raw test logs</li>\n  <li>✅ AGQ calculation breakdown</li>\n</ul>\n\n<p style=\"text-align: center; margin: 40px 0;\">\n  <a href=\"{{ $json.download_url }}\" style=\"background: #2563eb; color: white; padding: 16px 32px; text-decoration: none; border-radius: 8px; font-size: 18px; font-weight: bold;\">Download Your Evidence (ZIP)</a>\n</p>\n\n<p style=\"font-size: 12px; color: #666;\">Link expires in 7 days. Need it longer? Email sovereignty@krapheno.com</p>\n\n<hr>\n\n<h3>🔒 Your Sovereignty Rights</h3>\n<p>Remember: This is YOUR data. You can:</p>\n<ul>\n  <li>Export everything via your dashboard</li>\n  <li>Delete all data with one click</li>\n  <li>Run these tests yourself (scripts included)</li>\n  <li>Share evidence with your team</li>\n</ul>\n\n<p>Questions? Reply to this email or visit <a href=\"https://krapheno.com/support\">krapheno.com/support</a></p>\n\n<p>— The Krapheno Team</p>"
+      },
+      "id": "send-email",
+      "name": "Email Report Link",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2,
+      "position": [1450, 300],
+      "credentials": {
+        "smtp": {
+          "id": "3",
+          "name": "SMTP account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE clients SET\n  status = 'delivered',\n  download_url = $1,\n  delivered_at = NOW(),\n  updated_at = NOW()\nWHERE client_slug = $2\nRETURNING *;",
+        "options": {
+          "queryParameters": "={{ [$json.download_url, $json.client_slug] }}"
+        }
+      },
+      "id": "update-delivered",
+      "name": "Update Status: Delivered",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [1650, 300],
+      "credentials": {
+        "postgres": {
+          "id": "1",
+          "name": "PostgreSQL account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "content": "## ✅ Delivery Complete\n\nReport sent, evidence uploaded, client notified.\n\nSovereignty guarantee fulfilled.",
+        "height": 80,
+        "width": 200
+      },
+      "id": "note-complete",
+      "name": "Sticky Note: Complete",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [1800, 200]
+    }
+  ],
+  "connections": {
+    "webhook-approval": {
+      "main": [[{ "node": "fetch-client", "type": "main", "index": 0 }]]
+    },
+    "fetch-client": {
+      "main": [[{ "node": "generate-pdf", "type": "main", "index": 0 }]]
+    },
+    "generate-pdf": {
+      "main": [[{ "node": "create-zip", "type": "main", "index": 0 }]]
+    },
+    "create-zip": {
+      "main": [[{ "node": "upload-s3", "type": "main", "index": 0 }]]
+    },
+    "upload-s3": {
+      "main": [[{ "node": "signed-url", "type": "main", "index": 0 }]]
+    },
+    "signed-url": {
+      "main": [[{ "node": "send-email", "type": "main", "index": 0 }]]
+    },
+    "send-email": {
+      "main": [[{ "node": "update-delivered", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [],
+  "triggerCount": 1,
+  "updatedAt": "2025-10-18T12:00:00.000Z",
+  "versionId": "1"
+}
